@@ -2,14 +2,16 @@
 
 A live, interactive environment to explore the [**graphql-complexity**](https://github.com/Checho3388/graphql-complexity) library in action.
 
-This playground runs a [FastAPI](https://fastapi.tiangolo.com/) server integrated with [Strawberry GraphQL](https://strawberry.rocks/) to demonstrate how to implement cost-based analysis for your GraphQL API.
+This playground is a single static page. Python runs in your browser through [Pyodide](https://pyodide.org) (WebAssembly) and installs `graphql-complexity` from PyPI, so there is no server to host or keep alive. Edit the schema and query, pick an estimator and a limit, and see the cost breakdown.
 
 ---
 
 ## ⚡ Live Demo
 No installation required. You can access the hosted GraphiQL interface directly:
 
-👉 **[Launch Playground on Railway](https://graphql-complexity-playground-production.up.railway.app/)**
+👉 **[Launch Playground](https://checho3388.github.io/graphql-complexity-playground/)**
+
+To run locally: `python -m http.server` and open <http://localhost:8000>.
 
 ---
 

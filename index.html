@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>graphql-complexity playground</title>
+<meta name="description" content="Try graphql-complexity in your browser: estimate GraphQL query cost with Python running via WebAssembly.">
+<style>
+  :root { --pink:#e10098; --bg:#f5f5f7; --ink:#1d1d1f; --mute:#6e6e73; --ok:#1a7f37; --bad:#cf222e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:24px 32px 8px; }
+  h1 { margin:0; color:var(--pink); font-size:26px; }
+  header p { margin:4px 0 0; color:var(--mute); }
+  header a { color:var(--pink); }
+  main { display:grid; grid-template-columns:1fr 1fr; gap:16px; padding:16px 32px 32px; }
+  @media (max-width:900px){ main{ grid-template-columns:1fr; } }
+  section { background:#fff; border-radius:10px; padding:16px; box-shadow:0 1px 4px rgba(0,0,0,.08); display:flex; flex-direction:column; }
+  h2 { margin:0 0 8px; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); }
+  textarea { width:100%; flex:1; min-height:230px; font:13px/1.45 ui-monospace,Menlo,monospace; border:1px solid #d2d2d7; border-radius:6px; padding:10px; resize:vertical; }
+  .controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin:12px 0; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--mute); gap:3px; }
+  select, input { font:inherit; padding:6px 8px; border:1px solid #d2d2d7; border-radius:6px; }
+  input[type=number] { width:90px; } input[type=text] { width:170px; }
+  button { background:var(--pink); color:#fff; border:0; border-radius:6px; padding:9px 18px; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  #verdict { font-size:20px; font-weight:700; margin:4px 0 10px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  pre { background:#1e1e1e; color:#e6e6e6; padding:12px; border-radius:6px; overflow:auto; margin:0; font-size:12.5px; flex:1; min-height:120px; white-space:pre-wrap; }
+  #status { color:var(--mute); font-size:13px; }
+  .full { grid-column:1/-1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>graphql-complexity playground</h1>
+  <p>Python runs in your browser (Pyodide). Nothing is sent to a server.
+     <a href="https://github.com/Checho3388/graphql-complexity">GitHub</a> ·
+     <a href="https://graphql-complexity.readthedocs.io">Docs</a> ·
+     <a href="https://pypi.org/project/graphql-complexity/">PyPI</a></p>
+  <p id="status">Loading Python runtime…</p>
+</header>
+<main>
+  <section>
+    <h2>Schema (SDL)</h2>
+    <textarea id="schema" spellcheck="false">directive @complexity(value: Int!) on FIELD_DEFINITION
+
+type User {
+  id: ID!
+  name: String!
+  posts(limit: Int): [Post!]! @complexity(value: 5)
+}
+
+type Post {
+  id: ID!
+  title: String!
+  author: User! @complexity(value: 3)
+}
+
+type Query {
+  user(id: ID!): User
+  users(limit: Int): [User!]! @complexity(value: 2)
+}</textarea>
+  </section>
+  <section>
+    <h2>Query</h2>
+    <textarea id="query" spellcheck="false">query {
+  users(limit: 50) {
+    name
+    posts(limit: 20) {
+      title
+      author { name }
+    }
+  }
+}</textarea>
+  </section>
+  <section class="full">
+    <h2>Estimator</h2>
+    <div class="controls">
+      <label>Estimator
+        <select id="estimator">
+          <option value="simple">SimpleEstimator</option>
+          <option value="arguments" selected>ArgumentsEstimator</option>
+          <option value="directives">DirectivesEstimator</option>
+        </select>
+      </label>
+      <label>Cost per field (simple / arguments)
+        <input type="number" id="cost" value="1" min="0">
+      </label>
+      <label>Multiplier arguments (arguments)
+        <input type="text" id="multipliers" value="limit, first, ids">
+      </label>
+      <label>Max complexity
+        <input type="number" id="max" value="1000" min="0">
+      </label>
+      <button id="run" disabled>Calculate</button>
+    </div>
+    <div id="verdict"></div>
+    <pre id="out">Press “Calculate”.</pre>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let pyodide;
+
+const PY = `
+import json
+from graphql import build_schema, parse, validate, GraphQLError
+from graphql_complexity import (
+    ArgumentsEstimator, DirectivesEstimator, SimpleEstimator,
+    explain_complexity,
+)
+
+def run(schema_sdl, query, kind, cost, multipliers, max_complexity):
+    try:
+        schema = build_schema(schema_sdl)
+    except GraphQLError as e:
+        return json.dumps({"error": "Schema error: " + e.message})
+    try:
+        errors = validate(schema, parse(query))
+    except GraphQLError as e:
+        return json.dumps({"error": "Query error: " + e.message})
+    if errors:
+        return json.dumps({"error": "Query error: " + "; ".join(e.message for e in errors)})
+    if kind == "simple":
+        estimator = SimpleEstimator(complexity=cost)
+    elif kind == "arguments":
+        estimator = ArgumentsEstimator(
+            multipliers=[m.strip() for m in multipliers.split(",") if m.strip()],
+            default_complexity=cost,
+        )
+    else:
+        estimator = DirectivesEstimator(schema_sdl)
+    try:
+        result = explain_complexity(query=query, schema=schema, estimator=estimator)
+    except GraphQLError as e:
+        return json.dumps({"error": "Query error: " + e.message})
+    return json.dumps({
+        "total": result.total_complexity,
+        "text": str(result),
+        "allowed": max_complexity is None or result.total_complexity <= max_complexity,
+    })
+`;
+
+async function init() {
+  pyodide = await loadPyodide();
+  $("status").textContent = "Installing graphql-complexity from PyPI…";
+  await pyodide.loadPackage("micropip");
+  await pyodide.runPythonAsync(`
+import micropip
+await micropip.install(["graphql-core>=3.2.3,<3.3", "graphql-complexity>=1.2.0"])
+`);
+  await pyodide.runPythonAsync(PY);
+  $("status").textContent = "Ready.";
+  $("run").disabled = false;
+  calculate();
+}
+
+function calculate() {
+  const run = pyodide.globals.get("run");
+  const raw = run($("schema").value, $("query").value, $("estimator").value,
+                  Number($("cost").value), $("multipliers").value, Number($("max").value));
+  const r = JSON.parse(raw);
+  const verdict = $("verdict");
+  if (r.error) {
+    verdict.textContent = ""; $("out").textContent = r.error; return;
+  }
+  verdict.className = r.allowed ? "ok" : "bad";
+  verdict.textContent = (r.allowed ? "✅ Allowed" : "⛔ Rejected") +
+    ` — complexity ${r.total} (max ${$("max").value})`;
+  $("out").textContent = r.text;
+}
+
+$("run").addEventListener("click", calculate);
+init().catch(e => { $("status").textContent = "Failed to start: " + e; });
+</script>
+</body>
+</html>
